@@ -39,16 +39,6 @@ class Institution {
 		}
 	}
 
-	/* Um cliente desligou-se: as etapas das tarefas canceladas não ficam à espera. */
-	void discardCancelled() {
-		l.lock();
-		try {
-			blocked.removeIf(s -> s.job().isDone());
-		} finally {
-			l.unlock();
-		}
-	}
-
 	/* Envia a etapa para os agentes ou guarda-a até haver tokens. */
 	void request(Job.Stage s) {
 		l.lock();

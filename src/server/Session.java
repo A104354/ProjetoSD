@@ -48,8 +48,6 @@ class Session implements Runnable {
 		} finally {
 			for (Job j : jobs())
 				j.cancel();
-			if (user != null)
-				user.inst.discardCancelled();
 			out.close();
 		}
 	}
