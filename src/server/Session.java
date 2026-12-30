@@ -13,7 +13,7 @@ class Session implements Runnable {
 	private static int nextJobId = 1;
 
 	private final TaggedConnection conn;
-	private final GestorTokens accounts;
+	private final TokenManager accounts;
 	private final AgentManager agents;
 	private final String adminPassword;
 	final Outbox out;
@@ -23,7 +23,7 @@ class Session implements Runnable {
 	private User user;
 	private boolean admin = false;
 
-	Session(Socket s, GestorTokens accounts, AgentManager agents, String adminPassword) throws IOException {
+	Session(Socket s, TokenManager accounts, AgentManager agents, String adminPassword) throws IOException {
 		this.conn = new TaggedConnection(s);
 		this.accounts = accounts;
 		this.agents = agents;

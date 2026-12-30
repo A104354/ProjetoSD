@@ -9,7 +9,7 @@ public class Server {
 			System.err.println("Uso: server.Server <porto> <T> <Lc> <Li> <password-admin>");
 			return;
 		}
-		GestorTokens accounts = new GestorTokens(Integer.parseInt(args[1]), Integer.parseInt(args[2]),
+		TokenManager accounts = new TokenManager(Integer.parseInt(args[1]), Integer.parseInt(args[2]),
 				Integer.parseInt(args[3]));
 		AgentManager agents = new AgentManager();
 

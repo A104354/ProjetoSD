@@ -4,13 +4,13 @@ import java.util.*;
 import java.util.concurrent.locks.*;
 
 /* Utilizadores, instituições e janelas. O lock protege apenas os dois mapas. */
-class GestorTokens {
+class TokenManager {
 	private final int t, lc, li;
 	private final Lock l = new ReentrantLock();
 	private final Map<String, User> users = new HashMap<>();
 	private final Map<String, Institution> institutions = new HashMap<>();
 
-	GestorTokens(int t, int lc, int li) {
+	TokenManager(int t, int lc, int li) {
 		if (t <= 0 || lc < 0 || li < 0)
 			throw new IllegalArgumentException("Limites de tokens inválidos");
 		this.t = t;
