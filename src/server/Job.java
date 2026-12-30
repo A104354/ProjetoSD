@@ -47,7 +47,7 @@ class Job {
 	}
 
 	final int id;
-	final Accounts.User owner;
+	final User owner;
 	private final Session session;
 	private final int tag;
 	private final AgentManager agents;
@@ -58,7 +58,7 @@ class Job {
 	private int completed = 0, blockedStages = 0;
 	private boolean done = false;
 
-	Job(int id, Session session, Accounts.User owner, int tag, AgentManager agents) {
+	Job(int id, Session session, User owner, int tag, AgentManager agents) {
 		this.id = id;
 		this.session = session;
 		this.owner = owner;
@@ -167,8 +167,12 @@ class Job {
 		} finally {
 			l.unlock();
 		}
-		for (Stage next : ready)
-			owner.inst.request(next);
+		for (Stage next : ready) {
+			if (next.paid)
+				next.dispatch();
+			else
+				owner.inst.request(next);
+		}
 	}
 
 	void fail(String reason) {
