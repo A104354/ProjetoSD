@@ -19,7 +19,7 @@ tem de decidir o que reescreve e o que declara, e pode consultar os docentes.
     javac -d out $(find src -name '*.java')
 
     java -cp out server.Server 12345 1 20 50 admin     # porto, T, LC, LI, palavra-passe do admin
-    java -cp out test.TestAgent A 9001                 # agente de substituição do tipo A
+    java -jar agent.jar A 9001 2                       # agente dos docentes: tipo, porto, N
     java -cp out client.ClientUI localhost 12345       # escrever "help"
     java -cp out relay.Relay 9100 X:9002:2 Y:9003:1    # opcional: agentes X e Y na mesma máquina
 
@@ -35,6 +35,8 @@ Testes:
 
     java -ea -cp out test.Fase1Test
     java -ea -cp out test.SistemaTest
+    java -ea -cp out test.MensagensTest
+    java -ea -cp out test.AgenteRealTest agent.jar     # agente dos docentes (não está no repositório)
     java -Xmx2g -cp out test.Benchmark
 
 ## Protocolo
@@ -61,7 +63,8 @@ bytes) e quem lê limita o número de elementos e o tamanho total.
 
 ## Por confirmar
 
-1. O programa `agent` dos docentes: só foi testado um agente de substituição (RPC = `int n` + `n` `writeUTF`).
+1. Agente dos docentes: testado (`test.AgenteRealTest`). Responde `String->tipo` a cada String e
+   serve no máximo N ligações: não registar o mesmo agente duas vezes, nem direto e por relé.
 2. `BufferedInputStream`/`BufferedOutputStream` aparecem na demo "Dispatching" das teóricas; o
    resto das APIs vem dos guiões. Confirmar com os guiões mais recentes.
 3. Relatório (6 páginas): por escrever.
