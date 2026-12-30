@@ -1,7 +1,7 @@
 package test;
 
 import client.Client;
-import client.Graph;
+import common.Graph;
 import client.ServiceException;
 import client.TaskListener;
 import relay.Relay;

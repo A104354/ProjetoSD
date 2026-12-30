@@ -1,7 +1,7 @@
 package server;
 
 import common.TaggedConnection;
-import common.TaggedConnection.Frame;
+import common.Frame;
 import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.locks.*;
@@ -27,16 +27,17 @@ class Outbox implements Runnable {
 	 * cliente não leia, por isso há um limite a partir do qual ele é desligado. Com a fila
 	 * vazia aceita-se sempre, para um resultado grande poder ser entregue.
 	 */
-	void send(int tag, byte[] data) {
+	void send(int tag, byte type, List<String> args) {
+		Frame frame = new Frame(tag, type, args);
 		boolean full;
 		l.lock();
 		try {
 			if (closed)
 				return;
-			full = !queue.isEmpty() && pending + data.length > HARD_LIMIT;
+			full = !queue.isEmpty() && pending + frame.size() > HARD_LIMIT;
 			if (!full) {
-				queue.add(new Frame(tag, data));
-				pending += data.length;
+				queue.add(frame);
+				pending += frame.size();
 				notEmpty.signal();
 			}
 		} finally {
@@ -86,10 +87,10 @@ class Outbox implements Runnable {
 				} finally {
 					l.unlock();
 				}
-				conn.send(f.tag, f.data);
+				conn.send(f);
 				l.lock();
 				try {
-					pending -= f.data.length;
+					pending -= f.size();
 					if (pending <= MAX_PENDING)
 						hasRoom.signal();
 				} finally {

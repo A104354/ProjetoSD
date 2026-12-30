@@ -168,7 +168,7 @@ class Job {
 			l.unlock();
 		}
 		for (Stage next : ready) {
-			if (next.paid)
+			if (next.paid) // tokens já consumidos numa cadeia que falhou
 				next.dispatch();
 			else
 				owner.inst.request(next);
