@@ -3,10 +3,13 @@ package server;
 import java.util.*;
 import java.util.concurrent.locks.*;
 
-/* Utilizadores, instituições e janelas. O lock protege apenas os dois mapas. */
+/*
+ * Utilizadores, instituições e janelas. O lock protege apenas os dois mapas e é de
+ * leitura-escrita: os logins só leem e podem correr em paralelo; os registos escrevem.
+ */
 class TokenManager {
 	private final int t, lc, li;
-	private final Lock l = new ReentrantLock();
+	private final ReadWriteLock rw = new ReentrantReadWriteLock();
 	private final Map<String, User> users = new HashMap<>();
 	private final Map<String, Institution> institutions = new HashMap<>();
 
@@ -20,7 +23,7 @@ class TokenManager {
 
 	/* Devolve null se o nome já existir ou for o do administrador. */
 	User register(String name, String password, String inst) {
-		l.lock();
+		rw.writeLock().lock();
 		try {
 			if (name.equals("admin") || users.containsKey(name))
 				return null;
@@ -33,27 +36,27 @@ class TokenManager {
 			users.put(name, u);
 			return u;
 		} finally {
-			l.unlock();
+			rw.writeLock().unlock();
 		}
 	}
 
 	User login(String name, String password) {
-		l.lock();
+		rw.readLock().lock();
 		try {
 			User u = users.get(name);
 			return u != null && u.password.equals(password) ? u : null;
 		} finally {
-			l.unlock();
+			rw.readLock().unlock();
 		}
 	}
 
 	boolean newUserWindow(String name) {
 		User u;
-		l.lock();
+		rw.readLock().lock();
 		try {
 			u = users.get(name);
 		} finally {
-			l.unlock();
+			rw.readLock().unlock();
 		}
 		if (u == null)
 			return false;
@@ -63,11 +66,11 @@ class TokenManager {
 
 	boolean newInstitutionWindow(String name) {
 		Institution i;
-		l.lock();
+		rw.readLock().lock();
 		try {
 			i = institutions.get(name);
 		} finally {
-			l.unlock();
+			rw.readLock().unlock();
 		}
 		if (i == null)
 			return false;
@@ -78,14 +81,14 @@ class TokenManager {
 	/* Estado para o administrador. */
 	List<String> describe() {
 		List<String> out = new ArrayList<>();
-		l.lock();
+		rw.readLock().lock();
 		try {
 			for (Map.Entry<String, Institution> e : institutions.entrySet())
 				out.add("instituição " + e.getKey() + ": " + e.getValue().total());
 			for (User u : users.values())
 				out.add("utilizador " + u.name + ": " + u.inst.usage(u));
 		} finally {
-			l.unlock();
+			rw.readLock().unlock();
 		}
 		return out;
 	}

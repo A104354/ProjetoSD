@@ -52,6 +52,9 @@ bytes) e quem lê limita o número de elementos e o tamanho total.
 
 ## Desenho do servidor
 
+- Utilizadores e instituições (`TokenManager`): lock de leitura-escrita, para os logins não esperarem
+  uns pelos outros. Cada `Institution` tem o seu lock para os tokens e as etapas bloqueadas.
+- Cliente que se desliga: as tarefas são canceladas e as etapas bloqueadas delas são retiradas.
 - Por cliente: a thread da `Session` lê e trata pedidos; a thread do `Outbox` é a única que escreve
   no socket.
 - Por ligação a agente: um `Worker` com a sua própria condição. Etapa nova acorda uma só thread.
@@ -82,3 +85,8 @@ são threads de agentes, que não podem ficar presas num cliente; o pendente cre
 ligação é fechada. (3) a anterior tem uma única sucessora, ela depende só da anterior, o tipo é local
 ao relé e há tokens. (4) para uma nova janela não poder retomar a etapa antes de o bloqueio ter sido
 contado e avisado. (5) a repetição vai direta à fila do agente (`dispatch`), sem passar por `request`.
+
+6. Porque é que os utilizadores têm um lock de leitura-escrita e cada instituição um lock normal?
+
+Resposta: (6) o mapa de utilizadores é quase só lido (logins), e várias leituras podem correr ao
+mesmo tempo; na instituição quase todas as operações alteram o consumo, por isso não haveria ganho.
