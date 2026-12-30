@@ -1,7 +1,7 @@
 package server;
 
+import common.Graph;
 import common.Protocol;
-import java.io.*;
 import java.util.*;
 import java.util.concurrent.locks.*;
 
@@ -20,6 +20,10 @@ class Job {
 			this.id = id;
 			this.type = type;
 			this.depIds = depIds;
+		}
+
+		boolean isPaid() {
+			return paid;
 		}
 
 		Job job() {
@@ -66,17 +70,17 @@ class Job {
 		this.agents = agents;
 	}
 
-	/* Lê e valida o grafo. Devolve null se for válido, senão o erro. */
-	String parse(DataInputStream in) throws IOException {
-		int n = in.readInt();
-		if (n <= 0)
+	/* Constrói e valida o grafo. Devolve null se for válido, senão o erro. */
+	String build(Graph graph, List<String> input) {
+		int n = graph.stages().size();
+		if (n == 0)
 			return "Grafo vazio";
-		for (int i = 0; i < n; i++) {
-			Stage s = new Stage(in.readUTF(), in.readUTF(), Protocol.readList(in));
+		for (Graph.Stage g : graph.stages()) {
+			Stage s = new Stage(g.id, g.type, g.deps);
 			if (stages.put(s.id, s) != null)
 				return "Identificador repetido: " + s.id;
 		}
-		jobInput = Protocol.readList(in);
+		jobInput = input;
 
 		Deque<Stage> order = new ArrayDeque<>();
 		int sources = 0, sinks = 0;
@@ -158,7 +162,7 @@ class Job {
 			s.output = output;
 			completed += chain.size();
 			if (s == last) {
-				finish(Protocol.message(Protocol.RESULT, o -> Protocol.writeList(o, output)));
+				finish(Protocol.RESULT, output);
 				return;
 			}
 			for (Stage next : s.succs)
@@ -175,15 +179,15 @@ class Job {
 		l.lock();
 		try {
 			if (!done)
-				finish(Protocol.message(Protocol.ERROR, o -> o.writeUTF(reason)));
+				finish(Protocol.ERROR, List.of(reason));
 		} finally {
 			l.unlock();
 		}
 	}
 
-	private void finish(byte[] reply) {
+	private void finish(byte type, List<String> args) {
 		done = true;
-		session.out.send(tag, reply);
+		session.out.send(tag, type, args);
 		session.forget(this);
 	}
 
@@ -191,7 +195,7 @@ class Job {
 		l.lock();
 		try {
 			if (!done && blockedStages++ == 0)
-				session.out.send(tag, Protocol.message(Protocol.BLOCKED, o -> o.writeInt(id)));
+				session.out.send(tag, Protocol.BLOCKED, List.of());
 		} finally {
 			l.unlock();
 		}
@@ -201,7 +205,7 @@ class Job {
 		l.lock();
 		try {
 			if (!done && --blockedStages == 0)
-				session.out.send(tag, Protocol.message(Protocol.RESUMED, o -> o.writeInt(id)));
+				session.out.send(tag, Protocol.RESUMED, List.of());
 		} finally {
 			l.unlock();
 		}

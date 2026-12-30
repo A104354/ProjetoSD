@@ -1,8 +1,10 @@
 package client;
 
+import common.Frame;
+import common.Graph;
 import common.Protocol;
 import common.TaggedConnection;
-import java.io.*;
+import java.io.IOException;
 import java.net.Socket;
 import java.util.*;
 import java.util.concurrent.locks.*;
@@ -21,7 +23,7 @@ public class Client implements AutoCloseable {
 		demux.start();
 	}
 
-	private int send(byte op, Protocol.Body body) throws IOException {
+	private int send(byte op, Graph graph, List<String> args) throws IOException {
 		int tag;
 		l.lock();
 		try {
@@ -29,38 +31,27 @@ public class Client implements AutoCloseable {
 		} finally {
 			l.unlock();
 		}
-		demux.send(tag, Protocol.message(op, body));
+		demux.send(new Frame(tag, op, graph, args));
 		return tag;
 	}
 
-	private static DataInputStream open(byte[] data) {
-		return new DataInputStream(new ByteArrayInputStream(data));
-	}
-
-	/* Envia um pedido e devolve o corpo da resposta OK; um ERROR vira exceção. */
-	private DataInputStream request(byte op, Protocol.Body body)
+	/* Envia um pedido e devolve o conteúdo da resposta OK; um ERROR vira exceção. */
+	private List<String> request(byte op, String... args)
 			throws IOException, InterruptedException, ServiceException {
-		DataInputStream in = open(demux.receive(send(op, body)));
-		if (in.readByte() == Protocol.ERROR)
-			throw new ServiceException(in.readUTF());
-		return in;
+		Frame reply = demux.receive(send(op, null, List.of(args)));
+		if (reply.type == Protocol.ERROR)
+			throw new ServiceException(reply.args.get(0));
+		return reply.args;
 	}
 
 	public void register(String name, String password, String institution)
 			throws IOException, InterruptedException, ServiceException {
-		request(Protocol.REGISTER, o -> {
-			o.writeUTF(name);
-			o.writeUTF(password);
-			o.writeUTF(institution);
-		});
+		request(Protocol.REGISTER, name, password, institution);
 	}
 
 	/* O administrador entra com o nome "admin". */
 	public void login(String name, String password) throws IOException, InterruptedException, ServiceException {
-		request(Protocol.LOGIN, o -> {
-			o.writeUTF(name);
-			o.writeUTF(password);
-		});
+		request(Protocol.LOGIN, name, password);
 	}
 
 	/*
@@ -69,13 +60,10 @@ public class Client implements AutoCloseable {
 	 */
 	public List<String> submit(Graph graph, List<String> input, TaskListener listener)
 			throws IOException, InterruptedException, ServiceException {
-		int tag = send(Protocol.SUBMIT, o -> {
-			graph.write(o);
-			Protocol.writeList(o, input);
-		});
+		int tag = send(Protocol.SUBMIT, graph, input);
 		while (true) {
-			DataInputStream in = open(demux.receive(tag));
-			switch (in.readByte()) {
+			Frame f = demux.receive(tag);
+			switch (f.type) {
 				case Protocol.BLOCKED -> {
 					if (listener != null)
 						listener.blocked();
@@ -85,53 +73,44 @@ public class Client implements AutoCloseable {
 						listener.resumed();
 				}
 				case Protocol.RESULT -> {
-					return Protocol.readList(in);
+					return f.args;
 				}
-				default -> throw new ServiceException(in.readUTF());
+				default -> throw new ServiceException(f.args.get(0));
 			}
 		}
 	}
 
 	public List<String> status() throws IOException, InterruptedException, ServiceException {
-		return Protocol.readList(request(Protocol.STATUS, o -> {
-		}));
+		return request(Protocol.STATUS);
 	}
 
 	// ---- administrador ----
 
 	public int addAgent(String type, String host, int port, int capacity)
 			throws IOException, InterruptedException, ServiceException {
-		return request(Protocol.ADD_AGENT, o -> {
-			o.writeUTF(type);
-			o.writeUTF(host);
-			o.writeInt(port);
-			o.writeInt(capacity);
-		}).readInt();
+		return Integer.parseInt(request(Protocol.ADD_AGENT, type, host, String.valueOf(port),
+				String.valueOf(capacity)).get(0));
 	}
 
 	public List<Integer> addRelay(String host, int port)
 			throws IOException, InterruptedException, ServiceException {
-		DataInputStream in = request(Protocol.ADD_RELAY, o -> {
-			o.writeUTF(host);
-			o.writeInt(port);
-		});
 		List<Integer> ids = new ArrayList<>();
-		for (int n = in.readInt(); n > 0; n--)
-			ids.add(in.readInt());
+		for (String id : request(Protocol.ADD_RELAY, host, String.valueOf(port)))
+			ids.add(Integer.parseInt(id));
 		return ids;
 	}
 
 	/* Só retorna depois de terminados os RPCs em curso nesse agente. */
 	public void removeAgent(int id) throws IOException, InterruptedException, ServiceException {
-		request(Protocol.REMOVE_AGENT, o -> o.writeInt(id));
+		request(Protocol.REMOVE_AGENT, String.valueOf(id));
 	}
 
 	public void newClientWindow(String name) throws IOException, InterruptedException, ServiceException {
-		request(Protocol.NEW_WINDOW_USER, o -> o.writeUTF(name));
+		request(Protocol.NEW_WINDOW_USER, name);
 	}
 
 	public void newInstitutionWindow(String name) throws IOException, InterruptedException, ServiceException {
-		request(Protocol.NEW_WINDOW_INST, o -> o.writeUTF(name));
+		request(Protocol.NEW_WINDOW_INST, name);
 	}
 
 	@Override

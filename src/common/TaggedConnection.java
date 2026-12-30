@@ -4,19 +4,13 @@ import java.io.*;
 import java.net.Socket;
 import java.util.concurrent.locks.*;
 
-/* Trama: [int tamanho][int tag][dados]. Igual à da aula 8. */
+/*
+ * Ligação que troca mensagens: [int tag][byte tipo][grafo, só num SUBMIT][lista de Strings].
+ * Os campos são escritos e lidos diretamente no stream (como no guião 7). Um lock para
+ * enviar e outro para receber, para uma thread poder ler enquanto outra escreve.
+ */
 public class TaggedConnection implements AutoCloseable {
-	public static class Frame {
-		public final int tag;
-		public final byte[] data;
-
-		public Frame(int tag, byte[] data) {
-			this.tag = tag;
-			this.data = data;
-		}
-	}
-
-	private static final int MAX_FRAME = 16 * 1024 * 1024;
+	private static final int BUFFER = 64 * 1024;
 
 	private final Socket socket;
 	private final DataInputStream is;
@@ -26,17 +20,29 @@ public class TaggedConnection implements AutoCloseable {
 
 	public TaggedConnection(Socket socket) throws IOException {
 		this.socket = socket;
-		is = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
-		os = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
+		is = new DataInputStream(new BufferedInputStream(socket.getInputStream(), BUFFER));
+		os = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream(), BUFFER));
 	}
 
-	public void send(int tag, byte[] data) throws IOException {
+	/*
+	 * Uma mensagem inválida é recusada antes de se escrever o primeiro byte, e a ligação
+	 * continua utilizável. Se a escrita falhar a meio, a ligação é fechada.
+	 */
+	public void send(Frame f) throws IOException {
+		if (f.type == Protocol.SUBMIT)
+			f.graph.check();
+		Protocol.check(f.args);
 		sndLock.lock();
 		try {
-			os.writeInt(4 + data.length);
-			os.writeInt(tag);
-			os.write(data);
+			os.writeInt(f.tag);
+			os.writeByte(f.type);
+			if (f.type == Protocol.SUBMIT)
+				f.graph.write(os);
+			Protocol.writeList(os, f.args);
 			os.flush();
+		} catch (IOException e) {
+			socket.close();
+			throw e;
 		} finally {
 			sndLock.unlock();
 		}
@@ -45,13 +51,10 @@ public class TaggedConnection implements AutoCloseable {
 	public Frame receive() throws IOException {
 		rcvLock.lock();
 		try {
-			int size = is.readInt();
-			if (size < 4 || size > MAX_FRAME)
-				throw new IOException("Trama inválida");
 			int tag = is.readInt();
-			byte[] data = new byte[size - 4];
-			is.readFully(data);
-			return new Frame(tag, data);
+			byte type = is.readByte();
+				Graph graph = type == Protocol.SUBMIT ? Graph.read(is) : null;
+			return new Frame(tag, type, graph, Protocol.readList(is));
 		} finally {
 			rcvLock.unlock();
 		}

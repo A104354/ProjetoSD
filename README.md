@@ -8,7 +8,7 @@ tem de decidir o que reescreve e o que declara, e pode consultar os docentes.
 
 | Pasta | Conteúdo | Origem |
 |---|---|---|
-| `src/common` | `TaggedConnection` (trama `[tamanho][tag][dados]`) e `Protocol` | grupo |
+| `src/common` | `TaggedConnection`, `Frame`, `Graph` e `Protocol` | grupo |
 | `src/server` | servidor de coordenação | grupo, com limite de memória e suporte a relé acrescentados |
 | `src/client` | biblioteca (`Client`, `Graph`, `Demultiplexer`) e interface (`ClientUI`) | acrescentado com IA |
 | `src/relay` | relé (funcionalidade avançada) | versão anterior do grupo, adaptada |
@@ -39,10 +39,14 @@ Testes:
 
 ## Protocolo
 
-Cada pedido é uma trama com uma tag escolhida pelo cliente; todas as respostas trazem a mesma tag.
-Os dados começam com um byte de operação (`Protocol`) seguido dos campos em `writeUTF`/`writeInt`.
-Um `SUBMIT` pode receber `BLOCKED` e `RESUMED` antes de `RESULT` ou `ERROR`.
-O grafo é: número de etapas; por etapa, identificador, tipo e lista de dependências; depois o input.
+Cada mensagem é `[int tag][byte tipo][grafo, só num SUBMIT][lista de Strings]`, escrita e lida
+diretamente no stream com `DataOutputStream`/`DataInputStream` (sem `byte[]` intermédio).
+A tag é escolhida pelo cliente e todas as respostas a um pedido trazem a mesma. Um `SUBMIT` pode
+receber `BLOCKED` e `RESUMED` antes de `RESULT` ou `ERROR`. O grafo é: número de etapas; por etapa,
+identificador, tipo e lista de dependências.
+
+Como não há campo de tamanho, cada mensagem é validada antes de ser escrita (Strings até 65535
+bytes) e quem lê limita o número de elementos e o tamanho total.
 
 ## Desenho do servidor
 
@@ -58,8 +62,8 @@ O grafo é: número de etapas; por etapa, identificador, tipo e lista de depend�
 ## Por confirmar
 
 1. O programa `agent` dos docentes: só foi testado um agente de substituição (RPC = `int n` + `n` `writeUTF`).
-2. `ByteArrayOutputStream`/`ByteArrayInputStream` (em `Protocol`, `Session` e `Client`) não aparecem
-   nos materiais dos guiões 1 a 8 que foram vistos. Ver os guiões mais recentes ou perguntar aos docentes.
+2. `BufferedInputStream`/`BufferedOutputStream` aparecem na demo "Dispatching" das teóricas; o
+   resto das APIs vem dos guiões. Confirmar com os guiões mais recentes.
 3. Relatório (6 páginas): por escrever.
 
 ## Perguntas para a apresentação

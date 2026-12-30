@@ -1,7 +1,8 @@
 package test;
 
 import client.Client;
-import client.Graph;
+import common.Graph;
+import common.Frame;
 import common.Protocol;
 import common.TaggedConnection;
 import relay.Relay;
@@ -180,22 +181,11 @@ public class Benchmark {
     /** Liga-se, regista-se, submete tarefas com resultados grandes e nunca lê as respostas. */
     static TaggedConnection slowClient(int tasks, List<String> input) throws Exception {
         TaggedConnection conn = new TaggedConnection(new Socket("localhost", PORT));
-        conn.send(0, Protocol.message(Protocol.REGISTER, o -> {
-            o.writeUTF("lento");
-            o.writeUTF("pw");
-            o.writeUTF("bench");
-        }));
-        byte[] submit = Protocol.message(Protocol.SUBMIT, o -> {
-            o.writeInt(1);
-            o.writeUTF("1");
-            o.writeUTF("ECHO");
-            Protocol.writeList(o, List.of());
-            Protocol.writeList(o, input);
-        });
+        conn.send(new Frame(0, Protocol.REGISTER, List.of("lento", "pw", "bench")));
         // envia numa thread à parte: o servidor pode deixar de ler deste cliente
         daemon(() -> {
             for (int i = 1; i <= tasks; i++)
-                conn.send(i, submit);
+                conn.send(new Frame(i, Protocol.SUBMIT, single("ECHO"), input));
         });
         Thread.sleep(1000);
         return conn;

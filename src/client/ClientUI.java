@@ -1,5 +1,6 @@
 package client;
 
+import common.Graph;
 import java.io.*;
 import java.util.*;
 

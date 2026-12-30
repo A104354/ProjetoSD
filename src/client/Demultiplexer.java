@@ -1,7 +1,7 @@
 package client;
 
+import common.Frame;
 import common.TaggedConnection;
-import common.TaggedConnection.Frame;
 import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.locks.*;
@@ -13,7 +13,7 @@ import java.util.concurrent.locks.*;
 class Demultiplexer implements AutoCloseable {
 	private class Entry {
 		final Condition ready = l.newCondition();
-		final Deque<byte[]> queue = new ArrayDeque<>();
+		final Deque<Frame> queue = new ArrayDeque<>();
 		int waiters = 0;
 	}
 
@@ -44,7 +44,7 @@ class Demultiplexer implements AutoCloseable {
 					l.lock();
 					try {
 						Entry e = entry(f.tag);
-						e.queue.add(f.data);
+						e.queue.add(f);
 						e.ready.signal();
 					} finally {
 						l.unlock();
@@ -65,11 +65,11 @@ class Demultiplexer implements AutoCloseable {
 		reader.start();
 	}
 
-	void send(int tag, byte[] data) throws IOException {
-		conn.send(tag, data);
+	void send(Frame f) throws IOException {
+		conn.send(f);
 	}
 
-	byte[] receive(int tag) throws IOException, InterruptedException {
+	Frame receive(int tag) throws IOException, InterruptedException {
 		l.lock();
 		try {
 			Entry e = entry(tag);
@@ -80,12 +80,12 @@ class Demultiplexer implements AutoCloseable {
 			} finally {
 				e.waiters--;
 			}
-			byte[] data = e.queue.poll();
+			Frame f = e.queue.poll();
 			if (e.queue.isEmpty() && e.waiters == 0)
 				entries.remove(tag);
-			if (data == null)
+			if (f == null)
 				throw failure;
-			return data;
+			return f;
 		} finally {
 			l.unlock();
 		}

@@ -43,7 +43,7 @@ class Accounts {
 		void request(Job.Stage s) {
 			l.lock();
 			try {
-				if (!tryConsume(s.job().owner)) {
+				if (!s.isPaid() && !tryConsume(s.job().owner)) { // paga: veio de uma cadeia repetida
 					blocked.add(s);
 					s.job().blocked();
 					return;
