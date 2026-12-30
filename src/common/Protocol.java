@@ -1,18 +1,45 @@
 package common;
 
+import java.io.*;
+import java.util.*;
+
 public final class Protocol {
-    private Protocol() {}
-    public static final int REGISTER = 1, LOGIN = 2, SUBMIT_TASK = 3,
-        GET_TASKS = 4, GET_TOKENS = 5, ADMIN_LOGIN = 6, ADD_AGENT = 7,
-        REMOVE_AGENT = 8, RESET_CLIENT_WINDOW = 9, RESET_INSTITUTION_WINDOW = 10,
-        GET_SYSTEM_STATE = 11;
-    public static final int SUCCESS = 100, ERROR = 101, TASK_RESULT = 102,
-        TASK_BLOCKED = 103, TASK_RESUMED = 104, TASKS_STATE = 105,
-        TOKENS_STATE = 106, SYSTEM_STATE = 107;
-    public static final int MAX_PAYLOAD = 16 * 1024 * 1024;
-    public static boolean isRequest(int type) { return type >= REGISTER && type <= GET_SYSTEM_STATE; }
-    public static boolean isNotification(int type) { return type == TASK_BLOCKED || type == TASK_RESUMED; }
-    public static boolean isResponse(int type) {
-        return type >= SUCCESS && type <= SYSTEM_STATE && !isNotification(type);
-    }
+	/* pedidos */
+	public static final byte REGISTER = 1, LOGIN = 2, SUBMIT = 3, STATUS = 4,
+			ADD_AGENT = 5, REMOVE_AGENT = 6, NEW_WINDOW_USER = 7, NEW_WINDOW_INST = 8;
+	/* respostas */
+	public static final byte OK = 0, ERROR = 1, RESULT = 2, BLOCKED = 3, RESUMED = 4;
+
+	public interface Body {
+		void write(DataOutputStream out) throws IOException;
+	}
+
+	public static byte[] message(byte type, Body body) {
+		try {
+			ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+			DataOutputStream out = new DataOutputStream(bytes);
+			out.writeByte(type);
+			body.write(out);
+			out.flush();
+			return bytes.toByteArray();
+		} catch (IOException e) {
+			throw new IllegalStateException(e);
+		}
+	}
+
+	public static void writeList(DataOutputStream out, List<String> list) throws IOException {
+		out.writeInt(list.size());
+		for (String s : list)
+			out.writeUTF(s);
+	}
+
+	public static List<String> readList(DataInputStream in) throws IOException {
+		int n = in.readInt();
+		if (n < 0)
+			throw new IOException("Lista inválida");
+		List<String> list = new ArrayList<>();
+		for (int i = 0; i < n; i++)
+			list.add(in.readUTF());
+		return list;
+	}
 }

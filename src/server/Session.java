@@ -1,166 +1,176 @@
 package server;
 
-import common.Frame;
-import common.Msg;
+import common.Protocol;
 import common.TaggedConnection;
+import common.TaggedConnection.Frame;
+import java.io.*;
+import java.net.Socket;
+import java.util.*;
+import java.util.concurrent.locks.*;
 
-import java.io.IOException;
-import java.util.ArrayList;
-import java.util.List;
+class Session implements Runnable {
+	private static final Lock idLock = new ReentrantLock();
+	private static int nextJobId = 1;
 
-/**
- * Um cliente ligado. Tem duas threads: a leitora recebe e trata os pedidos;
- * a escritora é a única que escreve no socket, tirando frames da fila de saída.
- * As outras threads do servidor respondem a este cliente só através da fila.
- */
-public class Session {
-    private static final long MAX_PENDING_BYTES = 16 * 1024 * 1024;
+	private final TaggedConnection conn;
+	private final Accounts accounts;
+	private final AgentManager agents;
+	private final String adminPassword;
+	final Outbox out;
 
-    private final TaggedConnection conn;
-    private final OutQueue out = new OutQueue(MAX_PENDING_BYTES);
-    private final Coordinator coordinator;
-    private User user = null;
+	private final Lock l = new ReentrantLock();
+	private final Set<Job> jobs = new LinkedHashSet<>();
+	private Accounts.User user;
+	private boolean admin = false;
 
-    public Session(TaggedConnection conn, Coordinator coordinator) {
-        this.conn = conn;
-        this.coordinator = coordinator;
-    }
+	Session(Socket s, Accounts accounts, AgentManager agents, String adminPassword) throws IOException {
+		this.conn = new TaggedConnection(s);
+		this.accounts = accounts;
+		this.agents = agents;
+		this.adminPassword = adminPassword;
+		this.out = new Outbox(conn);
+	}
 
-    public void start() {
-        new Thread(this::readLoop).start();
-        new Thread(this::writeLoop).start();
-    }
+	public void run() {
+		new Thread(out).start();
+		try {
+			while (true) {
+				out.awaitRoom();
+				Frame f = conn.receive();
+				handle(f.tag, new DataInputStream(new ByteArrayInputStream(f.data)));
+			}
+		} catch (IOException | InterruptedException ignored) {
+			// cliente desligou-se ou violou o protocolo
+		} finally {
+			for (Job j : jobs())
+				j.cancel();
+			out.close();
+		}
+	}
 
-    private void readLoop() {
-        try {
-            while (true) {
-                Frame frame = conn.receive();
-                try {
-                    handle(frame);
-                } catch (RuntimeException e) {
-                    error(frame.tag, "pedido mal formado");
-                }
-            }
-        } catch (IOException e) {
-        } finally {
-            close();
-            coordinator.cancel(this);
-        }
-    }
+	private void handle(int tag, DataInputStream in) throws IOException {
+		byte op = in.readByte();
+		boolean auth = op == Protocol.REGISTER || op == Protocol.LOGIN;
+		if (auth) {
+			authenticate(tag, op, in);
+			return;
+		}
+		if (user == null && !admin) {
+			error(tag, "Não autenticado");
+			return;
+		}
+		if (op == Protocol.STATUS)
+			status(tag);
+		else if (op == Protocol.SUBMIT && user != null)
+			submit(tag, in);
+		else if (op >= Protocol.ADD_AGENT && op <= Protocol.NEW_WINDOW_INST && admin)
+			administer(tag, op, in);
+		else
+			error(tag, "Operação não permitida");
+	}
 
-    private void writeLoop() {
-        try {
-            Frame frame;
-            while ((frame = out.take()) != null)
-                conn.send(frame);
-        } catch (IOException | InterruptedException e) {
-        } finally {
-            close();
-        }
-    }
+	private void authenticate(int tag, byte op, DataInputStream in) throws IOException {
+		String name = in.readUTF(), password = in.readUTF();
+		String inst = op == Protocol.REGISTER ? in.readUTF() : null;
+		if (user != null || admin) {
+			error(tag, "Ligação já autenticada");
+		} else if (op == Protocol.REGISTER) {
+			user = accounts.register(name, password, inst);
+			reply(tag, user != null, "Nome já existe");
+		} else if (name.equals("admin")) {
+			admin = password.equals(adminPassword);
+			reply(tag, admin, "Credenciais inválidas");
+		} else {
+			user = accounts.login(name, password);
+			reply(tag, user != null, "Credenciais inválidas");
+		}
+	}
 
-    public void reply(int tag, byte type, List<String> strings) {
-        if (!out.put(new Frame(tag, type, strings)))
-            close();
-    }
+	private void submit(int tag, DataInputStream in) throws IOException {
+		int id;
+		idLock.lock();
+		try {
+			id = nextJobId++;
+		} finally {
+			idLock.unlock();
+		}
+		Job job = new Job(id, this, user, tag, agents);
+		String problem = job.parse(in);
+		if (problem != null) {
+			error(tag, problem);
+			return;
+		}
+		l.lock();
+		try {
+			jobs.add(job);
+		} finally {
+			l.unlock();
+		}
+		job.start();
+	}
 
-    private void error(int tag, String message) {
-        reply(tag, Msg.ERROR, List.of(message));
-    }
+	private void administer(int tag, byte op, DataInputStream in) throws IOException {
+		if (op == Protocol.ADD_AGENT) {
+			String type = in.readUTF(), host = in.readUTF();
+			int port = in.readInt(), max = in.readInt();
+			new Thread(() -> {
+				try {
+					int id = agents.add(type, host, port, max);
+					out.send(tag, Protocol.message(Protocol.OK, o -> o.writeInt(id)));
+				} catch (IOException e) {
+					error(tag, e.getMessage());
+				}
+			}).start();
+		} else if (op == Protocol.REMOVE_AGENT) {
+			if (!agents.remove(in.readInt(), () -> reply(tag, true, null)))
+				error(tag, "Agente desconhecido");
+		} else if (op == Protocol.NEW_WINDOW_USER) {
+			reply(tag, accounts.newUserWindow(in.readUTF()), "Utilizador desconhecido");
+		} else {
+			reply(tag, accounts.newInstitutionWindow(in.readUTF()), "Instituição desconhecida");
+		}
+	}
 
-    private void ok(int tag, String... strings) {
-        reply(tag, Msg.OK, List.of(strings));
-    }
+	private void status(int tag) {
+		List<String> lines = new ArrayList<>();
+		if (admin) {
+			lines.addAll(agents.describe());
+			lines.addAll(accounts.describe());
+		} else {
+			lines.add(user.inst.usage(user));
+			for (Job j : jobs())
+				lines.add(j.describe());
+		}
+		out.send(tag, Protocol.message(Protocol.OK, o -> Protocol.writeList(o, lines)));
+	}
 
-    private void handle(Frame frame) {
-        int tag = frame.tag;
-        if (frame.type == Msg.REGISTER || frame.type == Msg.LOGIN) {
-            List<String> args = frame.strings;
-            User found = frame.type == Msg.REGISTER
-                    ? coordinator.users.register(args.get(0), args.get(1), args.get(2))
-                    : coordinator.users.login(args.get(0), args.get(1));
-            if (found == null) {
-                error(tag, frame.type == Msg.REGISTER ? "nome de utilizador já existe" : "credenciais inválidas");
-            } else {
-                user = found;
-                ok(tag);
-            }
-            return;
-        }
-        if (user == null) {
-            error(tag, "não autenticado");
-            return;
-        }
-        switch (frame.type) {
-            case Msg.SUBMIT -> coordinator.submit(this, tag, user, frame.graph, frame.strings);
-            case Msg.STATUS -> reply(tag, Msg.OK, coordinator.status(user));
-            case Msg.ADD_AGENT, Msg.ADD_RELAY, Msg.REMOVE_AGENT, Msg.NEW_WINDOW -> {
-                if (user.admin && (frame.type == Msg.ADD_AGENT || frame.type == Msg.ADD_RELAY))
-                    // ligar pode demorar: não prende os outros pedidos desta conexão
-                    new Thread(() -> {
-                        try {
-                            handleAdmin(frame);
-                        } catch (RuntimeException e) {
-                            error(frame.tag, "pedido mal formado");
-                        }
-                    }).start();
-                else if (user.admin)
-                    handleAdmin(frame);
-                else
-                    error(tag, "operação reservada ao administrador");
-            }
-            default -> error(tag, "pedido desconhecido");
-        }
-    }
+	private List<Job> jobs() {
+		l.lock();
+		try {
+			return new ArrayList<>(jobs);
+		} finally {
+			l.unlock();
+		}
+	}
 
-    private void handleAdmin(Frame frame) {
-        int tag = frame.tag;
-        List<String> args = frame.strings;
-        switch (frame.type) {
-            case Msg.ADD_AGENT -> {
-                int capacity = Integer.parseInt(args.get(3));
-                if (capacity < 1) {
-                    error(tag, "a capacidade tem de ser pelo menos 1");
-                    return;
-                }
-                try {
-                    int id = coordinator.agents.add(args.get(0), args.get(1), Integer.parseInt(args.get(2)),
-                            capacity, null);
-                    ok(tag, String.valueOf(id));
-                } catch (IOException e) {
-                    error(tag, "não foi possível ligar ao agente: " + e.getMessage());
-                }
-            }
-            case Msg.ADD_RELAY -> {
-                try {
-                    List<String> ids = new ArrayList<>();
-                    for (int id : coordinator.agents.addRelay(args.get(0), Integer.parseInt(args.get(1))))
-                        ids.add(String.valueOf(id));
-                    reply(tag, Msg.OK, ids);
-                } catch (IOException e) {
-                    error(tag, "não foi possível ligar ao relé: " + e.getMessage());
-                }
-            }
-            case Msg.REMOVE_AGENT -> {
-                // em caso de sucesso, o OK é enviado mais tarde, quando o agente ficar livre
-                if (!coordinator.agents.remove(Integer.parseInt(args.get(0)), this, tag))
-                    error(tag, "agente inexistente ou já a ser removido");
-            }
-            default -> {
-                if (coordinator.newWindow(args.get(0), args.get(1)))
-                    ok(tag);
-                else
-                    error(tag, "cliente ou instituição inexistente");
-            }
-        }
-    }
-    
-    public void close() {
-        out.close();
-        try {
-            conn.close();
-        } catch (IOException e) {
-            // já estava fechado
-        }
-    }
+	void forget(Job job) {
+		l.lock();
+		try {
+			jobs.remove(job);
+		} finally {
+			l.unlock();
+		}
+	}
+
+	private void reply(int tag, boolean ok, String reason) {
+		if (ok)
+			out.send(tag, Protocol.message(Protocol.OK, o -> {
+			}));
+		else
+			error(tag, reason);
+	}
+
+	private void error(int tag, String reason) {
+		out.send(tag, Protocol.message(Protocol.ERROR, o -> o.writeUTF(reason)));
+	}
 }

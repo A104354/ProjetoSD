@@ -2,53 +2,62 @@ package common;
 
 import java.io.*;
 import java.net.Socket;
-import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.locks.*;
 
-public final class TaggedConnection implements AutoCloseable {
-    private final Socket socket;
-    private final DataInputStream in;
-    private final DataOutputStream out;
-    private final ReentrantLock readLock = new ReentrantLock();
-    private final ReentrantLock writeLock = new ReentrantLock();
-    private final int maxPayload;
+/* Trama: [int tamanho][int tag][dados]. Igual à da aula 8. */
+public class TaggedConnection implements AutoCloseable {
+	public static class Frame {
+		public final int tag;
+		public final byte[] data;
 
-    public TaggedConnection(Socket socket) throws IOException {
-        this(socket, Protocol.MAX_PAYLOAD);
-    }
+		public Frame(int tag, byte[] data) {
+			this.tag = tag;
+			this.data = data;
+		}
+	}
 
-    public TaggedConnection(Socket socket, int maxPayload) throws IOException {
-        if (maxPayload < 0) throw new IllegalArgumentException("Limite inválido");
-        this.socket = socket;
-        this.maxPayload = maxPayload;
-        in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
-        out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
-    }
+	private static final int MAX_FRAME = 16 * 1024 * 1024;
 
-    public void send(Frame frame) throws IOException {
-        if (frame.payload.length > maxPayload) throw new IOException("Payload demasiado grande");
-        writeLock.lock();
-        try {
-            out.writeInt(frame.requestId);
-            out.writeInt(frame.type);
-            out.writeInt(frame.payload.length);
-            out.write(frame.payload);
-            out.flush();
-        } finally { writeLock.unlock(); }
-    }
+	private final Socket socket;
+	private final DataInputStream is;
+	private final DataOutputStream os;
+	private final Lock sndLock = new ReentrantLock();
+	private final Lock rcvLock = new ReentrantLock();
 
-    public Frame receive() throws IOException {
-        readLock.lock();
-        try {
-            int id = in.readInt();
-            int type = in.readInt();
-            int length = in.readInt();
-            if (id <= 0 || length < 0 || length > maxPayload)
-                throw new IOException("Cabeçalho inválido");
-            byte[] data = new byte[length];
-            in.readFully(data);
-            return new Frame(id, type, data);
-        } finally { readLock.unlock(); }
-    }
+	public TaggedConnection(Socket socket) throws IOException {
+		this.socket = socket;
+		is = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
+		os = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
+	}
 
-    public void close() throws IOException { socket.close(); }
+	public void send(int tag, byte[] data) throws IOException {
+		sndLock.lock();
+		try {
+			os.writeInt(4 + data.length);
+			os.writeInt(tag);
+			os.write(data);
+			os.flush();
+		} finally {
+			sndLock.unlock();
+		}
+	}
+
+	public Frame receive() throws IOException {
+		rcvLock.lock();
+		try {
+			int size = is.readInt();
+			if (size < 4 || size > MAX_FRAME)
+				throw new IOException("Trama inválida");
+			int tag = is.readInt();
+			byte[] data = new byte[size - 4];
+			is.readFully(data);
+			return new Frame(tag, data);
+		} finally {
+			rcvLock.unlock();
+		}
+	}
+
+	public void close() throws IOException {
+		socket.close();
+	}
 }
