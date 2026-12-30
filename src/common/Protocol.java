@@ -6,7 +6,8 @@ import java.util.*;
 public final class Protocol {
 	/* pedidos */
 	public static final byte REGISTER = 1, LOGIN = 2, SUBMIT = 3, STATUS = 4,
-			ADD_AGENT = 5, REMOVE_AGENT = 6, NEW_WINDOW_USER = 7, NEW_WINDOW_INST = 8;
+			ADD_AGENT = 5, REMOVE_AGENT = 6, NEW_WINDOW_USER = 7, NEW_WINDOW_INST = 8,
+			ADD_RELAY = 9;
 	/* respostas */
 	public static final byte OK = 0, ERROR = 1, RESULT = 2, BLOCKED = 3, RESUMED = 4;
 

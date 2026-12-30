@@ -19,6 +19,7 @@ class AgentManager {
 		String type, host;
 		Pool pool;
 		boolean removing = false;
+		Set<String> localTypes; // só nos agentes alcançados por um relé; senão null
 		final List<Worker> workers = new ArrayList<>();
 		final List<Runnable> onRemoved = new ArrayList<>();
 	}
@@ -67,7 +68,33 @@ class AgentManager {
 		}
 	}
 
+	/*
+	 * Regista os agentes de uma máquina com relé: pergunta ao relé que tipos tem (um pedido
+	 * com a lista de tipos vazia) e regista um agente por tipo, com as ligações ao relé.
+	 */
+	List<Integer> addRelay(String host, int port) throws IOException {
+		List<String> specs;
+		Link k = new Link(host, port);
+		try {
+			Protocol.writeList(k.out, List.of());
+			specs = k.call(List.of());
+		} finally {
+			k.close();
+		}
+		Set<String> local = new HashSet<>();
+		for (int i = 0; i < specs.size(); i += 2)
+			local.add(specs.get(i));
+		List<Integer> ids = new ArrayList<>();
+		for (int i = 0; i < specs.size(); i += 2)
+			ids.add(add(specs.get(i), host, port, Integer.parseInt(specs.get(i + 1)), local));
+		return ids;
+	}
+
 	int add(String type, String host, int port, int max) throws IOException {
+		return add(type, host, port, max, null);
+	}
+
+	private int add(String type, String host, int port, int max, Set<String> localTypes) throws IOException {
 		if (max < 1 || max > 1000)
 			throw new IOException("Número de etapas concorrentes inválido");
 		List<Link> links = new ArrayList<>();
@@ -85,6 +112,7 @@ class AgentManager {
 		a.host = host;
 		a.port = port;
 		a.max = a.live = max;
+		a.localTypes = localTypes;
 		a.pool = pool(type);
 		a.pool.l.lock();
 		try {
@@ -243,9 +271,17 @@ class AgentManager {
 
 		private void execute(Job.Stage s) {
 			List<String> output = null;
+			List<Job.Stage> chain = List.of(s);
 			boolean failed = false;
 			if (!s.job().isDone()) {
 				try {
+					if (agent.localTypes != null) { // relé: dizer-lhe que etapas executar de seguida
+						chain = s.job().chain(s, agent.localTypes);
+						List<String> types = new ArrayList<>();
+						for (Job.Stage c : chain)
+							types.add(c.type);
+						Protocol.writeList(link.out, types);
+					}
 					output = link.call(s.input());
 				} catch (IOException e) {
 					failed = true;
@@ -258,7 +294,7 @@ class AgentManager {
 				agent.pool.l.unlock();
 			}
 			if (output != null)
-				s.job().complete(s, output);
+				s.job().complete(chain, output);
 			if (failed)
 				recover(s);
 		}

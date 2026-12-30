@@ -63,7 +63,7 @@ class Session implements Runnable {
 			status(tag);
 		else if (op == Protocol.SUBMIT && user != null)
 			submit(tag, in);
-		else if (op >= Protocol.ADD_AGENT && op <= Protocol.NEW_WINDOW_INST && admin)
+		else if (op >= Protocol.ADD_AGENT && op <= Protocol.ADD_RELAY && admin)
 			administer(tag, op, in);
 		else
 			error(tag, "Operação não permitida");
@@ -119,6 +119,21 @@ class Session implements Runnable {
 					out.send(tag, Protocol.message(Protocol.OK, o -> o.writeInt(id)));
 				} catch (IOException e) {
 					error(tag, e.getMessage());
+				}
+			}).start();
+		} else if (op == Protocol.ADD_RELAY) {
+			String host = in.readUTF();
+			int port = in.readInt();
+			new Thread(() -> {
+				try {
+					List<Integer> ids = agents.addRelay(host, port);
+					out.send(tag, Protocol.message(Protocol.OK, o -> {
+						o.writeInt(ids.size());
+						for (int id : ids)
+							o.writeInt(id);
+					}));
+				} catch (IOException | RuntimeException e) {
+					error(tag, "Não foi possível registar o relé: " + e.getMessage());
 				}
 			}).start();
 		} else if (op == Protocol.REMOVE_AGENT) {

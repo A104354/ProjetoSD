@@ -1,112 +1,98 @@
 package client;
 
-import common.*;
+import common.TaggedConnection;
+import common.TaggedConnection.Frame;
 import java.io.IOException;
-import java.util.ArrayDeque;
-import java.util.HashMap;
-import java.util.Map;
-import java.util.concurrent.locks.Condition;
-import java.util.concurrent.locks.ReentrantLock;
+import java.util.*;
+import java.util.concurrent.locks.*;
 
-public final class Demultiplexer implements AutoCloseable {
-    private final TaggedConnection connection;
-    private final ReentrantLock lock = new ReentrantLock();
-    private final Condition notificationReady = lock.newCondition();
-    private final Map<Integer, Pending> pending = new HashMap<>();
-    private final ArrayDeque<Frame> notifications = new ArrayDeque<>();
-    private static final int MAX_NOTIFICATIONS = 256;
-    private long nextId = 1;
-    private IOException failure;
-    private final Thread reader;
+/*
+ * Várias threads partilham uma ligação: uma única thread lê as tramas e entrega cada uma
+ * à thread que espera por essa tag (uma fila e uma condição por tag, como no guião 8).
+ */
+class Demultiplexer implements AutoCloseable {
+	private class Entry {
+		final Condition ready = l.newCondition();
+		final Deque<byte[]> queue = new ArrayDeque<>();
+		int waiters = 0;
+	}
 
-    private static final class Pending {
-        final Condition ready;
-        Frame response;
-        Pending(Condition ready) { this.ready = ready; }
-    }
+	private final TaggedConnection conn;
+	private final Lock l = new ReentrantLock();
+	private final Map<Integer, Entry> entries = new HashMap<>();
+	private IOException failure;
 
-    public Demultiplexer(TaggedConnection connection) {
-        this.connection = connection;
-        reader = new Thread(this::readLoop, "client-reader");
-        reader.start();
-    }
+	Demultiplexer(TaggedConnection conn) {
+		this.conn = conn;
+	}
 
-    public Frame request(int type, byte[] payload) throws IOException, InterruptedException {
-        if (!Protocol.isRequest(type) || payload == null) throw new IllegalArgumentException("Pedido inválido");
-        int id;
-        Pending p;
-        lock.lock();
-        try {
-            checkOpen();
-            if (nextId > Integer.MAX_VALUE) throw new IOException("IDs esgotados; abrir nova sessão");
-            id = (int) nextId++;
-            p = new Pending(lock.newCondition());
-            pending.put(id, p);
-        } finally { lock.unlock(); }
+	/* Chamar com o lock adquirido. */
+	private Entry entry(int tag) {
+		Entry e = entries.get(tag);
+		if (e == null) {
+			e = new Entry();
+			entries.put(tag, e);
+		}
+		return e;
+	}
 
-        try {
-            // Nunca manter o lock global durante operações de rede.
-            try { connection.send(new Frame(id, type, payload)); }
-            catch (IOException e) { fail(e); throw e; }
-            lock.lock();
-            try {
-                while (p.response == null && failure == null) p.ready.await();
-                if (p.response != null) return p.response;
-                throw failure;
-            } finally { lock.unlock(); }
-        } finally {
-            lock.lock();
-            try { pending.remove(id); }
-            finally { lock.unlock(); }
-        }
-    }
+	void start() {
+		Thread reader = new Thread(() -> {
+			try {
+				while (true) {
+					Frame f = conn.receive(); // bloqueia fora do lock
+					l.lock();
+					try {
+						Entry e = entry(f.tag);
+						e.queue.add(f.data);
+						e.ready.signal();
+					} finally {
+						l.unlock();
+					}
+				}
+			} catch (IOException ex) {
+				l.lock();
+				try {
+					failure = ex;
+					for (Entry e : entries.values())
+						e.ready.signalAll(); // ninguém fica à espera para sempre
+				} finally {
+					l.unlock();
+				}
+			}
+		});
+		reader.setDaemon(true);
+		reader.start();
+	}
 
-    public Frame takeNotification() throws IOException, InterruptedException {
-        lock.lock();
-        try {
-            while (notifications.isEmpty() && failure == null) notificationReady.await();
-            if (!notifications.isEmpty()) return notifications.removeFirst();
-            throw failure;
-        } finally { lock.unlock(); }
-    }
+	void send(int tag, byte[] data) throws IOException {
+		conn.send(tag, data);
+	}
 
-    private void readLoop() {
-        try {
-            while (true) {
-                Frame frame = connection.receive();
-                lock.lock();
-                try {
-                    if (failure != null) return;
-                    if (Protocol.isNotification(frame.type)) {
-                        if (notifications.size() == MAX_NOTIFICATIONS)
-                            throw new IOException("Fila de notificações cheia");
-                        notifications.addLast(frame);
-                        notificationReady.signal();
-                    } else if (Protocol.isResponse(frame.type)) {
-                        Pending p = pending.get(frame.requestId);
-                        // Uma resposta tardia pode pertencer a uma thread interrompida.
-                        if (p != null) {
-                            if (p.response != null) throw new IOException("Resposta final duplicada");
-                            p.response = frame;
-                            p.ready.signal();
-                        }
-                    } else throw new IOException("Tipo de mensagem inesperado");
-                } finally { lock.unlock(); }
-            }
-        } catch (IOException e) { fail(e); }
-    }
+	byte[] receive(int tag) throws IOException, InterruptedException {
+		l.lock();
+		try {
+			Entry e = entry(tag);
+			e.waiters++;
+			try {
+				while (e.queue.isEmpty() && failure == null)
+					e.ready.await();
+			} finally {
+				e.waiters--;
+			}
+			byte[] data = e.queue.poll();
+			if (e.queue.isEmpty() && e.waiters == 0)
+				entries.remove(tag);
+			if (data == null)
+				throw failure;
+			return data;
+		} finally {
+			l.unlock();
+		}
+	}
 
-    private void checkOpen() throws IOException { if (failure != null) throw failure; }
-
-    private void fail(IOException error) {
-        lock.lock();
-        try {
-            if (failure == null) failure = error;
-            for (Pending p : pending.values()) p.ready.signal();
-            notificationReady.signalAll();
-        } finally { lock.unlock(); }
-        try { connection.close(); } catch (IOException ignored) { }
-    }
-
-    public void close() { fail(new IOException("Conexão fechada")); }
+	@Override
+	public void close() throws IOException {
+		conn.close();
+	}
 }

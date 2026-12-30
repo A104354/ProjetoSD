@@ -30,6 +30,16 @@ class Accounts {
 			return true;
 		}
 
+		/* Tokens para mais uma etapa de uma cadeia: nunca bloqueia a etapa. */
+		boolean tryExtra(User u) {
+			l.lock();
+			try {
+				return tryConsume(u);
+			} finally {
+				l.unlock();
+			}
+		}
+
 		void request(Job.Stage s) {
 			l.lock();
 			try {

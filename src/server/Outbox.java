@@ -7,7 +7,8 @@ import java.util.*;
 import java.util.concurrent.locks.*;
 
 class Outbox implements Runnable {
-	private static final long MAX_PENDING = 4 * 1024 * 1024;
+	private static final long MAX_PENDING = 4 * 1024 * 1024;   // a partir daqui não se leem mais pedidos
+	private static final long HARD_LIMIT = 32 * 1024 * 1024;   // a partir daqui o cliente é desligado
 
 	private final TaggedConnection conn;
 	private final Lock l = new ReentrantLock();
@@ -21,17 +22,28 @@ class Outbox implements Runnable {
 		this.conn = conn;
 	}
 
+	/*
+	 * Nunca bloqueia. Os resultados de tarefas já aceites continuam a chegar mesmo que o
+	 * cliente não leia, por isso há um limite a partir do qual ele é desligado. Com a fila
+	 * vazia aceita-se sempre, para um resultado grande poder ser entregue.
+	 */
 	void send(int tag, byte[] data) {
+		boolean full;
 		l.lock();
 		try {
 			if (closed)
 				return;
-			queue.add(new Frame(tag, data));
-			pending += data.length;
-			notEmpty.signal();
+			full = !queue.isEmpty() && pending + data.length > HARD_LIMIT;
+			if (!full) {
+				queue.add(new Frame(tag, data));
+				pending += data.length;
+				notEmpty.signal();
+			}
 		} finally {
 			l.unlock();
 		}
+		if (full)
+			close();
 	}
 
 	void awaitRoom() throws InterruptedException {

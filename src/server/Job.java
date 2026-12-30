@@ -14,6 +14,7 @@ class Job {
 		private int missing;
 		private List<String> output;
 		int attempts = 0;
+		private boolean paid = false; // tokens já consumidos
 
 		private Stage(String id, String type, List<String> depIds) {
 			this.id = id;
@@ -124,14 +125,38 @@ class Job {
 		owner.inst.request(first);
 	}
 
-	void complete(Stage s, List<String> output) {
+	/*
+	 * Etapas que um relé pode executar de seguida, a começar em head: prolonga-se enquanto a
+	 * etapa atual tiver uma única sucessora, essa só depender dela, for de um tipo local ao
+	 * relé e houver tokens. Os campos usados não mudam depois de parse(), exceto paid, que
+	 * só é mexido pela thread que tem a etapa head.
+	 */
+	List<Stage> chain(Stage head, Set<String> localTypes) {
+		List<Stage> chain = new ArrayList<>();
+		chain.add(head);
+		Stage s = head;
+		while (s.succs.size() == 1) {
+			Stage next = s.succs.get(0);
+			if (next.deps.size() != 1 || !localTypes.contains(next.type)
+					|| (!next.paid && !owner.inst.tryExtra(owner)))
+				break;
+			next.paid = true;
+			chain.add(next);
+			s = next;
+		}
+		return chain;
+	}
+
+	/* Fim de uma cadeia de etapas (normalmente só uma), com o output da última. */
+	void complete(List<Stage> chain, List<String> output) {
+		Stage s = chain.get(chain.size() - 1);
 		List<Stage> ready = new ArrayList<>();
 		l.lock();
 		try {
 			if (done)
 				return;
 			s.output = output;
-			completed++;
+			completed += chain.size();
 			if (s == last) {
 				finish(Protocol.message(Protocol.RESULT, o -> Protocol.writeList(o, output)));
 				return;
