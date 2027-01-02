@@ -36,6 +36,23 @@ public class TestAgent {
         acceptor.start();
     }
 
+    /** Agente com capacidade limitada: ligações TCP excedentes aguardam no backlog. */
+    static ServerSocket startLimited(String type, int capacity, long delayMs) throws IOException {
+        if (capacity < 1) throw new IllegalArgumentException("capacidade inválida");
+        ServerSocket serverSocket = new ServerSocket(0);
+        for (int i = 0; i < capacity; i++) {
+            Thread worker = new Thread(() -> {
+                try {
+                    while (!serverSocket.isClosed())
+                        serve(type, serverSocket.accept(), delayMs);
+                } catch (IOException ignored) { }
+            }, "agente-limitado-" + type + "-" + i);
+            worker.setDaemon(true);
+            worker.start();
+        }
+        return serverSocket;
+    }
+
     private static void serve(String type, Socket socket, long delayMs) {
         try (socket) {
             DataInputStream in = new DataInputStream(socket.getInputStream());

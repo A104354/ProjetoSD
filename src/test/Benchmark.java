@@ -1,6 +1,8 @@
 package test;
 
 import client.Client;
+import client.ServiceException;
+import java.util.concurrent.TimeUnit;
 import common.Graph;
 import common.Frame;
 import common.Protocol;
@@ -75,32 +77,91 @@ public class Benchmark {
         for (int i = 0; i < n; i++)
             clients[i] = sharedConnection ? shared : newUser();
         long[] latency = new long[n];
+        int[] completed = new int[n];
+        Exception[] errors = new Exception[n];
         Thread[] threads = new Thread[n];
         long start = System.nanoTime();
-        for (int i = 0; i < n; i++) {
-            int id = i;
-            threads[i] = new Thread(() -> {
-                try {
-                    for (int r = 0; r < perClient; r++) {
-                        long t0 = System.nanoTime();
-                        op.run(clients[id], id);
-                        latency[id] += System.nanoTime() - t0;
-                    }
-                } catch (Exception e) {
-                    e.printStackTrace();
-                }
-            });
-            threads[i].start();
+        try {
+            for (int i = 0; i < n; i++) {
+                int id = i;
+                threads[i] = new Thread(() -> {
+                    try {
+                        for (int r = 0; r < perClient; r++) {
+                            long t0 = System.nanoTime();
+                            op.run(clients[id], id);
+                            latency[id] += System.nanoTime() - t0;
+                            completed[id]++;
+                        }
+                    } catch (Exception e) { errors[id] = e; }
+                });
+                threads[i].setDaemon(true);
+                threads[i].start();
+            }
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(120);
+            for (Thread t : threads) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining > 0) t.join(Math.max(1, TimeUnit.NANOSECONDS.toMillis(remaining)));
+                if (t.isAlive()) throw new AssertionError("Timeout no cenário do benchmark");
+            }
+            double seconds = (System.nanoTime() - start) / 1e9;
+            long total = 0, count = 0;
+            for (int i = 0; i < n; i++) {
+                if (errors[i] != null) throw new IllegalStateException("Operação do benchmark falhou", errors[i]);
+                total += latency[i]; count += completed[i];
+            }
+            if (count != (long) n * perClient) throw new AssertionError("Operações incompletas: " + count);
+            return new double[]{count / seconds, total / 1e6 / count};
+        } finally {
+            if (shared != null) shared.close();
+            else for (Client c : clients) if (c != null) c.close();
         }
-        for (Thread t : threads)
-            t.join();
-        double seconds = (System.nanoTime() - start) / 1e9;
-        long total = 0;
-        for (long l : latency)
-            total += l;
-        for (Client c : clients)
-            c.close();
-        return new double[]{n * perClient / seconds, total / 1e6 / (n * perClient)};
+    }
+
+    /** Sucesso/Falha: valida as famílias de carga antes de medir desempenho. */
+    static void smoke() throws Exception {
+        List<String> small = List.of("x");
+        // Estado, execução simples, grafo, relé e payload grande: resultados exatos.
+        try (Client c = newUser()) {
+            SistemaTest.check(c.status().get(0).startsWith("cliente "), "Sucesso: consulta de estado");
+            SistemaTest.check(c.submit(single("A"), small, null).equals(List.of("A(x)")), "Sucesso: etapa simples");
+            SistemaTest.check(SistemaTest.isDiamondResult(c.submit(diamond(), small, null), "x"), "Sucesso: grafo");
+            SistemaTest.check(c.submit(chain("X", "Y"), small, null).equals(List.of("X(Y(X(x)))")), "Sucesso: relé");
+            List<String> big = payload(2);
+            SistemaTest.check(c.submit(chain("X", "Y"), big, null).equals(big), "Sucesso: payload grande pelo relé");
+            SistemaTest.check(c.submit(chain("P", "Q"), big, null).equals(big), "Sucesso: payload grande direto");
+            SistemaTest.check(SistemaTest.errorOf(() -> c.submit(single("inexistente"), small, null)) != null,
+                    "Falha: tipo inexistente");
+            SistemaTest.check(SistemaTest.errorOf(() -> c.submit(new Graph(), small, null)) != null, "Falha: grafo vazio");
+            boolean refused = false;
+            try { c.submit(single("A"), List.of("x".repeat(65536)), null); }
+            catch (java.io.UTFDataFormatException e) { refused = true; }
+            SistemaTest.check(refused, "Falha: payload inválido");
+            SistemaTest.check(c.status().size() == 1, "Sucesso: ligação utilizável após falhas");
+        }
+        try (Client c = new Client("localhost", PORT)) {
+            SistemaTest.check(SistemaTest.errorOf(c::status) != null, "Falha: consulta sem autenticação");
+        }
+        for (boolean shared : new boolean[]{false, true}) {
+            double[] metrics = run(4, 3, shared, (c, id) -> {
+                if (!SistemaTest.isDiamondResult(c.submit(diamond(), small, null), "x"))
+                    throw new AssertionError("Resultado incorreto");
+            });
+            SistemaTest.check(metrics[0] > 0 && metrics[1] >= 0, "Sucesso: carga concorrente, partilhada=" + shared);
+            boolean detected = false;
+            try { run(4, 3, shared, (c, id) -> c.submit(new Graph(), small, null)); }
+            catch (IllegalStateException e) { detected = e.getCause() instanceof ServiceException; }
+            SistemaTest.check(detected, "Falha: benchmark não contabiliza pedidos falhados, partilhada=" + shared);
+        }
+        // Cliente lento: a carga normal deve continuar durante e após fechar a ligação.
+        Op normal = (c, id) -> {
+            if (!c.submit(single("A"), small, null).equals(List.of("A(x)")))
+                throw new AssertionError("Resultado incorreto");
+        };
+        double[] before = run(2, 5, false, normal), during, after;
+        try (TaggedConnection slow = slowClient(12, payload(4))) { during = run(2, 5, false, normal); }
+        after = run(2, 5, false, normal);
+        SistemaTest.check(before[0] > 0 && during[0] > 0 && after[0] > 0,
+                "Sucesso/Falha: clientes normais progridem antes, durante e após cliente lento");
     }
 
     static void row(String label, double[] result) {
@@ -114,6 +175,7 @@ public class Benchmark {
     }
 
     public static void main(String[] args) throws Exception {
+        TestDeadline.start(900, "Benchmark");
         startServer(PORT, 1, 1_000_000_000, 1_000_000_000, "segredo");
         TestAgent.start("A", 25001, 2);
         TestAgent.start("B", 25002, 2);
@@ -136,6 +198,11 @@ public class Benchmark {
         admin.addAgent("Q", "localhost", 25006, 4);
         admin.addRelay("localhost", 25010);
 
+        smoke();
+        if (args.length == 1 && args[0].equals("--smoke")) {
+            System.out.println("TODOS OS TESTES SMOKE PASSARAM");
+            System.exit(0);
+        }
         List<String> small = List.of("x");
         run(8, 100, false, (c, id) -> c.submit(diamond(), small, null));   // aquecimento da JVM
 
@@ -174,6 +241,7 @@ public class Benchmark {
         System.gc();
         System.out.println("memória em uso com o cliente lento ligado: "
                 + (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / (1024 * 1024) + " MB");
+        slow.close();
         row("4 clientes normais, depois", run(4, 200, false, (c, id) -> c.submit(diamond(), small, null)));
         System.exit(0);
     }
@@ -181,11 +249,15 @@ public class Benchmark {
     /** Liga-se, regista-se, submete tarefas com resultados grandes e nunca lê as respostas. */
     static TaggedConnection slowClient(int tasks, List<String> input) throws Exception {
         TaggedConnection conn = new TaggedConnection(new Socket("localhost", PORT));
-        conn.send(new Frame(0, Protocol.REGISTER, List.of("lento", "pw", "bench")));
+        conn.send(new Frame(0, Protocol.REGISTER, List.of("lento-" + userCount++, "pw", "bench")));
         // envia numa thread à parte: o servidor pode deixar de ler deste cliente
         daemon(() -> {
-            for (int i = 1; i <= tasks; i++)
-                conn.send(new Frame(i, Protocol.SUBMIT, single("ECHO"), input));
+            try {
+                for (int i = 1; i <= tasks; i++)
+                    conn.send(new Frame(i, Protocol.SUBMIT, single("ECHO"), input));
+            } catch (IOException expected) {
+                System.out.println("Falha/edge: ligação lenta fechada: " + expected.getMessage());
+            }
         });
         Thread.sleep(1000);
         return conn;

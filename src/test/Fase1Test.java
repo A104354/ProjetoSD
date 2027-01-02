@@ -27,19 +27,22 @@ public class Fase1Test {
     }
 
     public static void main(String[] args) throws Exception {
+        TestDeadline.start(60, "Fase1Test");
         SistemaTest.startServer(PORT, 1, 100, 100, "segredo");
         try (Client c = new Client("localhost", PORT)) {
-            check(fails(() -> c.status()), "pedido sem autenticação é recusado");
+            check(fails(() -> c.status()), "Falha: pedido sem autenticação é recusado");
             c.register("ana", "pw1", "UMinho");
-            check(true, "registo de utilizador novo");
+            check(c.status().get(0).startsWith("cliente 0/100"), "Sucesso: registo autentica e permite consultar estado");
+            check(fails(() -> c.login("ana", "pw1")), "Falha: ligação já autenticada não pode voltar a autenticar");
         }
         try (Client c = new Client("localhost", PORT)) {
-            check(fails(() -> c.register("ana", "x", "UMinho")), "registo repetido é recusado");
-            check(fails(() -> c.register("admin", "x", "UMinho")), "não se pode registar o nome do administrador");
-            check(fails(() -> c.login("ana", "errada")), "palavra-passe errada é recusada");
+            check(fails(() -> c.register("ana", "x", "UMinho")), "Falha: registo repetido é recusado");
+            check(fails(() -> c.register("admin", "x", "UMinho")), "Falha: não se pode registar o nome do administrador");
+            check(fails(() -> c.login("ana", "errada")), "Falha: palavra-passe errada é recusada");
             c.login("ana", "pw1");
-            check(true, "login");
+            check(c.status().get(0).startsWith("cliente 0/100"), "Sucesso: login após credenciais erradas");
         }
+        // Sucesso: consultas concorrentes; Falha: pedidos de administrador por utilizador normal.
         int threads = 50, rounds = 200;
         boolean[] good = new boolean[threads];
         try (Client c = new Client("localhost", PORT)) {
@@ -64,13 +67,20 @@ public class Fase1Test {
                 ts[i].start();
             }
             for (Thread t : ts)
-                t.join();
+                t.join(15000);
+            for (Thread t : ts)
+                check(!t.isAlive(), "thread terminou dentro do prazo");
         }
         boolean all = true;
         for (boolean g : good)
             all &= g;
         check(all, threads + " threads x " + rounds + " pedidos na mesma conexão recebem as respostas certas");
 
+        // Sucesso: ligação nova continua a funcionar após fechar outra.
+        try (Client fresh = new Client("localhost", PORT)) {
+            fresh.login("ana", "pw1");
+            check(fresh.status().get(0).startsWith("cliente "), "Sucesso: ligação nova utilizável");
+        }
         Client closed = new Client("localhost", PORT);
         closed.close();
         boolean threw = false;
@@ -79,7 +89,7 @@ public class Fase1Test {
         } catch (java.io.IOException e) {
             threw = true;
         }
-        check(threw, "pedido numa conexão fechada dá IOException");
+        check(threw, "Falha: pedido numa conexão fechada dá IOException");
         System.out.println("TODOS OS TESTES PASSARAM");
         System.exit(0);
     }

@@ -33,7 +33,6 @@ public class SistemaTest {
     }
 
     /** O grafo do enunciado: A -> (B, C) -> A. */
-    /** O grafo do enunciado: A -> (B, C) -> A. */
     static Graph diamond() {
         return new Graph().add("1", "A").add("2", "B", "1").add("3", "C", "1").add("4", "A", "2", "3");
     }
@@ -52,7 +51,7 @@ public class SistemaTest {
         Thread.sleep(300);
     }
 
-    static boolean isDiamondResult(List<String> out, String in) {
+    static boolean isDiamondResult(List<?> out, String in) {
         return out.equals(List.of("A(B(A(" + in + ")),C(A(" + in + ")))"))
                 || out.equals(List.of("A(C(A(" + in + ")),B(A(" + in + ")))"));
     }
@@ -70,6 +69,7 @@ public class SistemaTest {
     }
 
     public static void main(String[] args) throws Exception {
+        TestDeadline.start(90, "SistemaTest");
         startServer(PORT, 1, 100, 150, "segredo");
 
         TestAgent.start("A", 24001, 5);
@@ -82,23 +82,32 @@ public class SistemaTest {
         Client ana = new Client("localhost", PORT);
         ana.register("ana", "pw", "UMinho");
 
-        // ---- agentes ----
+        // ---- agentes: Falha (sem agente, sem permissão, inalcançável, capacidade inválida) / Sucesso (registo) ----
         check("Sem agentes registados do tipo A".equals(errorOf(() -> ana.submit(diamond(), List.of("x"), null))),
                 "tarefa com tipo sem agentes dá erro");
         check("Operação não permitida".equals(errorOf(() -> ana.addAgent("A", "localhost", 24001, 2))),
                 "só o administrador regista agentes");
         check(errorOf(() -> admin.addAgent("Z", "localhost", 1, 1)) != null, "agente inalcançável dá erro");
-        admin.addAgent("A", "localhost", 24001, 2);
+        check(errorOf(() -> admin.addAgent("A", "localhost", 24001, 0)) != null, "Falha: capacidade zero é recusada");
+        int aId = admin.addAgent("A", "localhost", 24001, 2);
+        check(admin.status().stream().anyMatch(s -> s.startsWith("agente " + aId + " [A]")), "Sucesso: agente A registado");
         admin.addAgent("B", "localhost", 24002, 1);
         admin.addAgent("C", "localhost", 24003, 1);
         int slowId = admin.addAgent("S", "localhost", 24004, 1);
 
-        // ---- grafos ----
+        // ---- grafos: Sucesso / Falha ----
         check(isDiamondResult(ana.submit(diamond(), List.of("x"), null), "x"), "grafo do enunciado dá o resultado certo");
         Graph twoEntries = new Graph().add("1", "A").add("2", "B");
         check(errorOf(() -> ana.submit(twoEntries, List.of("x"), null)) != null, "grafo com duas entradas é recusado");
 
-        // ---- cliente multi-threaded ----
+        check(errorOf(() -> ana.submit(new Graph(), List.of("x"), null)) != null, "Falha: grafo vazio");
+        check(errorOf(() -> ana.submit(new Graph().add("1", "A").add("1", "A"), List.of("x"), null)) != null,
+                "Falha: identificador repetido");
+        check(errorOf(() -> ana.submit(new Graph().add("1", "A", "inexistente"), List.of("x"), null)) != null,
+                "Falha: dependência desconhecida");
+        Graph cycle = new Graph().add("1", "A").add("2", "B", "1", "3").add("3", "C", "2").add("4", "A", "3");
+        check("O grafo tem ciclos".equals(errorOf(() -> ana.submit(cycle, List.of("x"), null))), "Falha: ciclo num grafo com entrada e saída");
+        // ---- cliente multi-threaded: Sucesso (RESULT correto) / Falha (ERROR correto na mesma ligação) ----
         int threads = 20;
         boolean[] good = new boolean[threads];
         Thread[] ts = new Thread[threads];
@@ -106,7 +115,8 @@ public class SistemaTest {
             int id = i;
             ts[i] = new Thread(() -> {
                 try {
-                    good[id] = isDiamondResult(ana.submit(diamond(), List.of("t" + id), null), "t" + id);
+                    good[id] = isDiamondResult(ana.submit(diamond(), List.of("t" + id), null), "t" + id)
+                            && "Grafo vazio".equals(errorOf(() -> ana.submit(new Graph(), List.of("t" + id), null)));
                 } catch (Exception e) {
                     e.printStackTrace();
                 }
@@ -114,13 +124,15 @@ public class SistemaTest {
             ts[i].start();
         }
         for (Thread t : ts)
-            t.join();
+            t.join(15000);
+        for (Thread t : ts)
+            if (t.isAlive()) throw new AssertionError("Timeout em tarefa concorrente");
         boolean allGood = true;
         for (boolean g : good)
             allGood &= g;
-        check(allGood, threads + " tarefas concorrentes na mesma conexão dão os resultados certos");
+        check(allGood, threads + " tarefas concorrentes: Sucesso e Falha recebem as respostas certas");
 
-        // ---- limite por cliente (LC=100; cada tarefa gasta 4) ----
+        // ---- limite por cliente: Falha/edge (LC esgotado) / Sucesso (nova janela) ----
         Client bob = new Client("localhost", PORT);
         bob.register("bob", "pw", "Outra");
         for (int i = 0; i < 25; i++)
@@ -140,11 +152,12 @@ public class SistemaTest {
         List<String> bobStatus = bob.status();
         check(bobStatus.get(0).contains("100/100") && bobStatus.get(1).contains("bloqueada"),
                 "o estado mostra o consumo e a tarefa bloqueada: " + bobStatus);
+        check(errorOf(() -> admin.newClientWindow("inexistente")) != null, "Falha: janela de utilizador desconhecido");
         admin.newClientWindow("bob");
         bobTask.join(5000);
-        check(bobFlags.resumed && bobResult[0] != null, "nova janela do cliente retoma a tarefa e o cliente é avisado");
+        check(!bobTask.isAlive() && bobFlags.resumed && bobResult[0] != null && isDiamondResult(bobResult[0], "b"), "nova janela do cliente retoma a tarefa e o cliente é avisado");
 
-        // ---- limite por instituição (LI=150; "Outra" já gastou 104) ----
+        // ---- limite por instituição: Falha/edge (LI esgotado) / Sucesso (nova janela) ----
         Client carla = new Client("localhost", PORT);
         carla.register("carla", "pw", "Outra");
         for (int i = 0; i < 11; i++)
@@ -164,11 +177,12 @@ public class SistemaTest {
         admin.newClientWindow("carla");
         Thread.sleep(200);
         check(carlaResult[0] == null, "nova janela do cliente não chega quando o limite é o da instituição");
+        check(errorOf(() -> admin.newInstitutionWindow("inexistente")) != null, "Falha: janela de instituição desconhecida");
         admin.newInstitutionWindow("Outra");
         carlaTask.join(5000);
-        check(carlaFlags.resumed && carlaResult[0] != null, "nova janela da instituição retoma a tarefa");
+        check(!carlaTask.isAlive() && carlaFlags.resumed && carlaResult[0] != null && isDiamondResult(carlaResult[0], "c"), "nova janela da instituição retoma a tarefa");
 
-        // ---- remoção de agente com RPC em curso ----
+        // ---- remoção: Sucesso (RPC acaba antes da remoção) / Falha (tipo removido, ID inexistente) ----
         Graph slow = new Graph().add("1", "S");
         List<?>[] slowResult = new List<?>[1];
         Thread slowTask = new Thread(() -> {
@@ -191,7 +205,8 @@ public class SistemaTest {
                 "depois da remoção o tipo fica sem agentes");
         check(errorOf(() -> admin.removeAgent(slowId)) != null, "remover um agente inexistente dá erro");
 
-        // ---- relé: etapas seguidas na mesma máquina não passam pelo servidor ----
+        // ---- relé: Sucesso (cadeia local) / Falha (relé inalcançável e bifurcação não encadeável) ----
+        check(errorOf(() -> admin.addRelay("localhost", 1)) != null, "Falha: relé inalcançável");
         TestAgent.start("X", 24011, 5);
         TestAgent.start("Y", 24012, 5);
         Relay relay = new Relay(24010, "X:24011:2", "Y:24012:1");
@@ -216,7 +231,12 @@ public class SistemaTest {
         check((forkOut.equals(List.of("A(Y(X(m)),B(X(m)))")) || forkOut.equals(List.of("A(B(X(m)),Y(X(m)))")))
                 && relay.localHandoffs() == 2, "etapa com duas sucessoras não é encadeada");
 
+        check(errorOf(() -> ana.submit(new Graph().add("1", "tipo-inexistente"), List.of("r"), null)) != null,
+                "Falha: tipo não anunciado pelo relé não pode executar");
+        check(ana.status().size() == 1 && bob.status().size() == 1 && carla.status().size() == 1,
+                "Sucesso: todas as tarefas válidas terminaram, sem entradas pendentes");
         System.out.println("estado do administrador: " + admin.status());
+        admin.close(); ana.close(); bob.close(); carla.close();
         System.out.println("TODOS OS TESTES PASSARAM");
         System.exit(0);   // o servidor de teste tem threads que nunca terminam
     }

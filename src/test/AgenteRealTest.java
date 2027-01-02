@@ -59,6 +59,11 @@ public class AgenteRealTest {
     }
 
     public static void main(String[] args) throws Exception {
+        TestDeadline.start(180, "AgenteRealTest");
+        if (args.length != 1 || !new File(args[0]).isFile()) {
+            System.err.println("Uso: java -ea -cp out test.AgenteRealTest caminho/para/agent.jar");
+            System.exit(2);
+        }
         jar = args[0];
         Runtime.getRuntime().addShutdownHook(new Thread(() -> processes.forEach(Process::destroy)));
         SistemaTest.startServer(PORT, 1, 100000, 100000, "segredo");
@@ -73,11 +78,20 @@ public class AgenteRealTest {
         admin.addAgent("B", "localhost", 24402, 2);
         admin.addAgent("C", "localhost", 24403, 2);
 
+        // Sucesso: registos válidos; Falha: capacidade inválida e grafo sem tipo disponível.
+        SistemaTest.check(SistemaTest.errorOf(() -> admin.addAgent("A", "localhost", 24401, 0)) != null,
+                "Falha: capacidade zero rejeitada");
+        SistemaTest.check(SistemaTest.errorOf(() -> ana.submit(new Graph().add("1", "Z"), List.of("x"), null)) != null,
+                "Falha: tipo inexistente");
         SistemaTest.check(isDiamond(ana.submit(diamond(), List.of("x"), null), "x"), "grafo do enunciado");
         SistemaTest.check(ana.submit(new Graph().add("1", "A"), List.of("olá", "", "ção 世界"), null)
                 .equals(List.of("olá->A", "->A", "ção 世界->A")), "várias Strings, vazia e com acentos");
         List<String> big = Collections.nCopies(100, "y".repeat(50_000));
-        SistemaTest.check(ana.submit(new Graph().add("1", "A"), big, null).size() == 100, "input de 5 MB");
+        SistemaTest.check(ana.submit(new Graph().add("1", "A"), big, null).size() == 100, "Sucesso: input de 5 MB");
+        boolean invalidUtf = false;
+        try { ana.submit(new Graph().add("1", "A"), List.of("x".repeat(65536)), null); }
+        catch (UTFDataFormatException e) { invalidUtf = true; }
+        SistemaTest.check(invalidUtf, "Falha: String acima do limite UTF");
 
         int threads = 20, rounds = 10;
         boolean[] good = new boolean[threads];
@@ -87,8 +101,10 @@ public class AgenteRealTest {
             ts[i] = new Thread(() -> {
                 try {
                     boolean ok = true;
-                    for (int r = 0; r < rounds; r++)
+                    for (int r = 0; r < rounds; r++) {
                         ok &= isDiamond(ana.submit(diamond(), List.of(id + "-" + r), null), id + "-" + r);
+                        ok &= "Grafo vazio".equals(SistemaTest.errorOf(() -> ana.submit(new Graph(), List.of("x"), null)));
+                    }
                     good[id] = ok;
                 } catch (Exception e) {
                     e.printStackTrace();
@@ -98,11 +114,13 @@ public class AgenteRealTest {
         }
         for (Thread t : ts)
             t.join(60_000);
+        for (Thread t : ts) if (t.isAlive()) throw new AssertionError("Timeout nas tarefas concorrentes");
         boolean all = true;
         for (boolean g : good)
             all &= g;
-        SistemaTest.check(all, "200 tarefas concorrentes dão os resultados certos");
+        SistemaTest.check(all, "Sucesso/Falha: 200 tarefas válidas e 200 inválidas recebem respostas certas");
 
+        // Sucesso: capacidade 2; Falha/edge: exceder N deixa a terceira etapa em espera.
         // capacidade 2: com três pedidos, o terceiro espera na fila do servidor
         Process slow = agent("S", 24404, 2, "-i");
         int slowId = admin.addAgent("S", "localhost", 24404, 2);
@@ -115,29 +133,34 @@ public class AgenteRealTest {
             enter(slow);
             Thread.sleep(300);
         }
-        SistemaTest.check(r1.size() == 1 && r2.size() == 1 && r3.size() == 1, "todas terminam");
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        while ((r1.isEmpty() || r2.isEmpty() || r3.isEmpty()) && System.nanoTime() < deadline) Thread.sleep(20);
+        SistemaTest.check(r1.equals(List.of(List.of("1->S"))) && r2.equals(List.of(List.of("2->S")))
+                && r3.equals(List.of(List.of("3->S"))), "Sucesso: as três tarefas terminam com resultados exatos");
 
-        // remoção com um RPC em curso
+        // Sucesso: remoção após RPC; Falha: remover ID já removido.
         List<Object> r4 = background(ana, "S", "4");
         Thread.sleep(300);
-        boolean[] removed = new boolean[1];
+        java.util.concurrent.atomic.AtomicBoolean removed = new java.util.concurrent.atomic.AtomicBoolean();
         Thread remover = new Thread(() -> {
             try {
                 admin.removeAgent(slowId);
-                removed[0] = true;
+                removed.set(true);
             } catch (Exception e) {
                 e.printStackTrace();
             }
         });
         remover.start();
         Thread.sleep(500);
-        SistemaTest.check(!removed[0], "a remoção não termina com um RPC em curso");
+        SistemaTest.check(!removed.get(), "a remoção não termina com um RPC em curso");
         enter(slow);
         remover.join(5000);
         Thread.sleep(200);
-        SistemaTest.check(removed[0] && r4.equals(List.of(List.of("4->S"))), "depois do RPC a remoção completa");
+        SistemaTest.check(removed.get() && r4.equals(List.of(List.of("4->S"))), "depois do RPC a remoção completa");
 
-        // agente que morre a meio
+        SistemaTest.check(!remover.isAlive() && SistemaTest.errorOf(() -> admin.removeAgent(slowId)) != null,
+                "Falha: remover novamente um agente removido");
+        // Falha: agente que morre a meio; Sucesso: outro tipo continua a responder.
         Process dying = agent("D", 24405, 1, "-i");
         admin.addAgent("D", "localhost", 24405, 1);
         List<Object> r5 = background(ana, "D", "5");
@@ -153,7 +176,10 @@ public class AgenteRealTest {
         }
         SistemaTest.check(rejected, "o agente morto deixa de estar registado");
 
-        // relé à frente de agentes verdadeiros
+        SistemaTest.check(ana.submit(new Graph().add("1", "A"), List.of("vivo"), null).equals(List.of("vivo->A")),
+                "Sucesso: agente independente funciona após falha do agente D");
+        // Sucesso: relé real; Falha: ligação a relé inexistente.
+        SistemaTest.check(SistemaTest.errorOf(() -> admin.addRelay("localhost", 1)) != null, "Falha: relé inalcançável");
         agent("X", 24406, 2);
         agent("Y", 24407, 1);
         Relay relay = new Relay(24410, "X:24406:2", "Y:24407:1");
@@ -171,6 +197,8 @@ public class AgenteRealTest {
                 List.of("r"), null);
         SistemaTest.check(chain.equals(List.of("r->X->Y->X")) && relay.localHandoffs() == 2, "cadeia pelo relé: " + chain);
 
+        SistemaTest.check(ana.status().size() == 1, "Sucesso: sem tarefas pendentes");
+        admin.close(); ana.close();
         System.out.println("TODOS OS TESTES PASSARAM");
         System.exit(0);
     }
